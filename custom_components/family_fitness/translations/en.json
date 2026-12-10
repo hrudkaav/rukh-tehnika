@@ -1,0 +1,21 @@
+{
+  "title": "Рух - ТЕХНіКА",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Create your family game",
+        "description": "The first profile is yours. Enter other family members separated by commas. Names and Home Assistant user bindings can be changed in the game panel.",
+        "data": {
+          "parent_name": "Your name",
+          "members": "Other family members, separated by commas"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "The family game is already configured."
+    },
+    "error": {
+      "invalid_names": "Each name must contain 1–40 characters. You can create up to 20 profiles during setup."
+    }
+  }
+}

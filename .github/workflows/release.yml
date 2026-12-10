@@ -1,4 +1,4 @@
-name: Build private release
+name: Build release
 
 on:
   push:
