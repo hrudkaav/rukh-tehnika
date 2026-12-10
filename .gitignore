@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.storage/
+.env
+secrets.yaml
+*preview*.json
+dist/
+*.zip
+SHA256SUMS

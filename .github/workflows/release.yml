@@ -1,0 +1,38 @@
+name: Build private release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'custom_components/family_fitness/manifest.json'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate and build
+        run: |
+          python3 -m compileall -q custom_components
+          node --check custom_components/family_fitness/frontend/family-fitness.js
+          python3 tools/build_release.py
+      - name: Publish new version once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="v$(python3 -c 'import json; print(json.load(open("custom_components/family_fitness/manifest.json"))["version"])')"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; leaving its tag and assets unchanged."
+            exit 0
+          fi
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS --target "$GITHUB_SHA" --prerelease --title "Рух - ТЕХНіКА $TAG" --notes-file START-HERE-UA.txt
