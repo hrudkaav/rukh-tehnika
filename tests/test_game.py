@@ -349,3 +349,60 @@ async def test_disconnected_subscriber_does_not_turn_saved_action_into_failure(f
     await f.do("adjust",dict(profile_id=pid,amount=10,reason="Подарунок"))
     assert f.engine.totals(pid)["coins"]==10
     assert not f.manager.listeners
+
+
+@pytest.mark.asyncio
+async def test_legacy_profile_adopts_free_cat_and_reload(f):
+    pid=await f.profile()
+    # Old profiles already on disk have the four original starter items.
+    f.engine.state['profiles'][pid]['inventory'].remove('pet_cat')
+    before=f.engine.totals(pid).copy()
+    await f.do('buy',dict(profile_id=pid,item_id='pet_cat'),CHILD)
+    await f.do('buy',dict(profile_id=pid,item_id='pet_cat'),CHILD)
+    assert f.engine.totals(pid)==before
+    reloaded=Engine(f.store.value)
+    assert reloaded.state['profiles'][pid]['inventory'].count('pet_cat')==1
+
+
+@pytest.mark.asyncio
+async def test_pet_moves_between_scenes_without_duplicates(f):
+    pid=await f.profile()
+    for scene in ['room','island','room']:
+        await f.do('place',dict(profile_id=pid,scene=scene,slot='pet',item_id='pet_cat'),CHILD)
+        layout=f.engine.state['profiles'][pid]['layout']
+        assert layout[scene]['pet']=='pet_cat'
+        assert sum(v=='pet_cat' for slots in layout.values() for v in slots.values())==1
+    await f.do('place',dict(profile_id=pid,scene='room',slot='pet',item_id=None),CHILD)
+    assert 'pet_cat' in f.engine.state['profiles'][pid]['inventory']
+
+
+@pytest.mark.asyncio
+async def test_pet_purchase_cost_ownership_and_slot_validation(f):
+    pid=await f.profile()
+    with pytest.raises(GameError):
+        await f.do('buy',dict(profile_id=pid,item_id='pet_dog'),CHILD)
+    await f.do('adjust',dict(profile_id=pid,amount=30,reason='gift'))
+    await f.do('buy',dict(profile_id=pid,item_id='pet_dog'),CHILD)
+    assert f.engine.totals(pid)['coins']==0
+    for scene,slot,item in [('room','sofa','pet_dog'),('island','pet','pet_fox')]:
+        with pytest.raises(GameError):
+            await f.do('place',dict(profile_id=pid,scene=scene,slot=slot,item_id=item),CHILD)
+    with pytest.raises(GameError):
+        await f.do('place',dict(profile_id=pid,scene='room',slot='pet',item_id='pet_dog'),OTHER)
+    await f.do('place',dict(profile_id=pid,scene='room',slot='pet',item_id='pet_dog'),CHILD)
+
+
+@pytest.mark.asyncio
+async def test_pet_level_gate_and_failed_save_are_atomic(f):
+    pid=await f.profile()
+    await f.do('adjust',dict(profile_id=pid,amount=100,reason='gift'))
+    with pytest.raises(GameError):
+        await f.do('buy',dict(profile_id=pid,item_id='pet_fox'),CHILD)
+    f.store.fail=True
+    before=deepcopy(f.engine.state)
+    with pytest.raises(OSError):
+        await f.do('buy',dict(profile_id=pid,item_id='pet_rabbit'),CHILD)
+    assert f.engine.state==before
+    f.store.fail=False
+    await f.do('buy',dict(profile_id=pid,item_id='pet_rabbit'),CHILD)
+    assert f.engine.totals(pid)['coins']==80

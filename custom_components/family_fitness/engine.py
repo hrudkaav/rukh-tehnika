@@ -354,7 +354,7 @@ class Engine:
                 raise GameError("Місце не знайдено.")
             if item_id:
                 item = CATALOG.get(item_id)
-                if not item or item_id not in p["inventory"] or item["scene"] != scene or item["kind"] not in slot["kinds"]:
+                if not item or item_id not in p["inventory"] or item["scene"] not in (scene, "both") or item["kind"] not in slot["kinds"]:
                     raise GameError("Цей предмет не можна поставити сюди.")
                 for scene_layout in p["layout"].values():
                     for key in list(scene_layout):

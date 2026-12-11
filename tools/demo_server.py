@@ -42,6 +42,7 @@ async def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--port",type=int,default=8127)
     parser.add_argument("--data",default="/tmp/family-fitness-preview.json")
+    parser.add_argument("--empty-tasks",action="store_true")
     args=parser.parse_args()
     store=JsonStore(args.data)
     state=json.loads(store.path.read_text()) if store.path.exists() else None
@@ -51,6 +52,7 @@ async def main():
         for index,user in enumerate(USERS):
             pid=(await manager.execute(parent,"profile_save",dict(name=user["name"].replace(" · демо",""),
                 user_id=user["id"],role="parent" if index<2 else "member",avatar=index),uuid4().hex))["id"]
+            if args.empty_tasks:continue
             for name,kind,target,unit in [("Ранкова розминка","timer",5,"хв"),
                                            ("Прогулянка на свіжому повітрі","check",1,"раз"),
                                            ("Мої активні підходи","count",3,"підходи")]:
