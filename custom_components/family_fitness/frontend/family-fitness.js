@@ -1,7 +1,14 @@
-import {createSceneEditor} from './scene-editor.js';
-import {createFamilyWorkshop} from './family-workshop.js';
-/* Рух - ТЕХНіКА. Local HA panel. No external scripts, fonts or analytics. */
-const BASE = new URL('.', import.meta.url).pathname;
+// Relative module URLs do not inherit the panel's release query.
+const release = new URL(import.meta.url).searchParams.get('v');
+const resource = path => {
+ const url = new URL(path, import.meta.url);
+ if (release) url.searchParams.set('v', release);
+ return url.href;
+};
+const [{createSceneEditor}, {createFamilyWorkshop}] = await Promise.all([
+ import(resource('./scene-editor.js')),
+ import(resource('./family-workshop.js')),
+]);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
  home:'M3 11 12 3l9 8v10h-6v-6H9v6H3Z',
@@ -35,7 +42,7 @@ class FamilyFitnessPanel extends HTMLElement {
  constructor() {
   super(); this.attachShadow({mode:'open'});
   this.tab='home'; this.scene='room'; this.shopFilter=null; this.profileId=null; this.busy=false; this.online=true; this.decorating=false;
-  this.shadowRoot.innerHTML=`<link rel="stylesheet" href="${BASE}style.css"><div class="app"></div><div class="overlay" hidden></div><div class="toast" role="status" aria-live="polite"></div>`;
+  this.shadowRoot.innerHTML=`<link rel="stylesheet" href="${resource('style.css')}"><div class="app"></div><div class="overlay" hidden></div><div class="toast" role="status" aria-live="polite"></div>`;
   this.shadowRoot.addEventListener('click',e=>{if(!this.ignoreTouchClick(e))this.click(e);});
   this.shadowRoot.addEventListener('submit', e=>this.submit(e));
   this.shadowRoot.addEventListener('change', e=>this.change(e));
@@ -97,7 +104,7 @@ class FamilyFitnessPanel extends HTMLElement {
  art(item,cls='',style='') {
   if(!item)return '';
   const col=item.sprite%item.cols,row=Math.floor(item.sprite/item.cols);
-  return `<span class="sprite ${cls}" style="background-image:url('${BASE}assets/${item.sheet}');background-size:${item.cols*100}% ${item.rows*100}%;background-position:${col*100/(item.cols-1)}% ${row*100/(item.rows-1)}%;${style}"></span>`;
+  return `<span class="sprite ${cls}" style="background-image:url('${resource('assets/'+item.sheet)}');background-size:${item.cols*100}% ${item.rows*100}%;background-position:${col*100/(item.cols-1)}% ${row*100/(item.rows-1)}%;${style}"></span>`;
  }
  avatar(p,cls='') {return `<span class="avatar ${cls}">${this.art({sprite:p?.avatar||0,cols:2,rows:2,sheet:'avatars.png'})}</span>`;}
  runFor(t){return this.data.runs.find(r=>r.id===t.run_id);}
@@ -378,5 +385,5 @@ class FamilyFitnessPanel extends HTMLElement {
   }
  }
 }
-Object.assign(FamilyFitnessPanel.prototype,createSceneEditor({esc,icon,BASE}),createFamilyWorkshop({esc,icon}));
+Object.assign(FamilyFitnessPanel.prototype,createSceneEditor({esc,icon,resource}),createFamilyWorkshop({esc,icon}));
 if(!customElements.get('family-fitness-panel'))customElements.define('family-fitness-panel',FamilyFitnessPanel);

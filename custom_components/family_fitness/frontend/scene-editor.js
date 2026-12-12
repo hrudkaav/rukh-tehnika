@@ -1,5 +1,5 @@
 /* Transactional decoration draft. Coordinates are percentages of the source art. */
-export const createSceneEditor=({esc,icon,BASE})=>({
+export const createSceneEditor=({esc,icon,resource})=>({
  startTouchAction(event){
   const node=event.target.closest?.('[data-action]');
   if(event.pointerType!=='touch'||!node||node.disabled||!['scene-save','scene-cancel','scene-add','scene-remove','scene-reset','scene-reset-confirm','scene-leave-save','scene-leave-discard','scene'].includes(node.dataset.action))return;
@@ -96,7 +96,7 @@ export const createSceneEditor=({esc,icon,BASE})=>({
   const selected=editing?this.objectPoint(this.selectedObject):null;
   const available=this.data.catalog.filter(i=>p.inventory.includes(i.id)&&(i.scene===scene||i.scene==='both'));
   return `<div class="world panel"><div class="world-heading"><span>${editing?'Твоя оселя — твої правила':scene==='room'?'Тепло починається вдома':'Твій маленький острів'}</span><div class="segmented">${this.button('scene',`${icon('home')} Кімната`,'data-scene="room"',scene==='room'?'active':'')}${this.button('scene',`${icon('island')} Острів`,'data-scene="island"',scene==='island'?'active':'')}</div></div>
-   <div class="scene ${scene} ${editing?'scene-editing':''}" style="background-image:url('${BASE}assets/${scene}-base.png')" role="group" aria-label="${scene==='room'?'Кімната':'Острів'} ${esc(p.name)}">
+   <div class="scene ${scene} ${editing?'scene-editing':''}" style="background-image:url('${resource('assets/'+scene+'-base.png')}')" role="group" aria-label="${scene==='room'?'Кімната':'Острів'} ${esc(p.name)}">
    ${scene==='room'?`<div class="wall-finish finish-${esc(view.finish.wall)}"></div><div class="floor-finish finish-${esc(view.finish.floor)}"></div>`:''}
    ${Object.entries(view.objects[scene]).map(([id,pos])=>draw(id,pos)).join('')}${draw('hero',view.heroes[scene])}</div>
    <div class="world-bottom">${this.writable?editing?`<div class="editor-actions">${this.button('scene-save','Зберегти','','gold')}${this.button('scene-cancel','Скасувати')}${this.button('scene-reset','Початкове розташування','','small bare')}</div>`:this.button('decorate',`${icon('brush')} Прикрасити`,'','gold decorate'):'<span class="muted">Оселя відкрита для гостей</span>'}

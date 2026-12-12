@@ -63,7 +63,7 @@ async def main():
         html='''<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Рух - ТЕХНіКА — локальний перегляд</title>
 <style>body{margin:0;background:#20132f}.demo{font:12px system-ui;color:#fbe2ae;background:#32213d;padding:9px 16px;display:flex;justify-content:space-between;gap:10px;align-items:center}.demo select{background:#241831;color:#fff;border:1px solid #9a7ba6;border-radius:8px;padding:6px;max-width:48vw}</style>
 <div class="demo"><span>ДЕМО · окремі тестові дані</span><select id="user" aria-label="Користувач демо"></select></div><family-fitness-panel></family-fitness-panel>
-<script type="module">import '/family_fitness_static/family-fitness.js';
+<script type="module">import '/family_fitness_static/family-fitness.js?v=__VERSION__';
 const users=await fetch('/users').then(r=>r.json());const select=document.querySelector('#user');const initial=new URL(location).searchParams.get('user')||'demo-parent';
 select.innerHTML=users.map(u=>`<option value="${u.id}" ${u.id===initial?'selected':''}>${u.name}</option>`).join('');
 select.onchange=()=>location.href='/?user='+select.value;
@@ -71,7 +71,7 @@ const user=select.value;
 const callWS=async payload=>{const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Demo-User':user},body:JSON.stringify(payload)});const data=await r.json();if(!r.ok)throw new Error(data.message);return data;};
 document.querySelector('family-fitness-panel').hass={user:{id:user},callWS,connection:{subscribeMessage:async callback=>{callback(await callWS({type:'family_fitness/state'}));const timer=setInterval(async()=>{try{callback(await callWS({type:'family_fitness/state'}));}catch{}},2500);return ()=>clearInterval(timer);}}};
 </script></html>'''
-        return web.Response(text=html,content_type="text/html")
+        return web.Response(text=html.replace("__VERSION__",importlib.import_module("fitness_preview.const").VERSION),content_type="text/html")
 
     async def api(request):
         uid=request.headers.get("X-Demo-User","demo-parent")
