@@ -1,3 +1,5 @@
+import {createSceneEditor} from './scene-editor.js';
+import {createFamilyWorkshop} from './family-workshop.js';
 /* Рух - ТЕХНіКА. Local HA panel. No external scripts, fonts or analytics. */
 const BASE = new URL('.', import.meta.url).pathname;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -34,9 +36,14 @@ class FamilyFitnessPanel extends HTMLElement {
   super(); this.attachShadow({mode:'open'});
   this.tab='home'; this.scene='room'; this.shopFilter=null; this.profileId=null; this.busy=false; this.online=true; this.decorating=false;
   this.shadowRoot.innerHTML=`<link rel="stylesheet" href="${BASE}style.css"><div class="app"></div><div class="overlay" hidden></div><div class="toast" role="status" aria-live="polite"></div>`;
-  this.shadowRoot.addEventListener('click', e=>this.click(e));
+  this.shadowRoot.addEventListener('click',e=>{if(!this.ignoreTouchClick(e))this.click(e);});
   this.shadowRoot.addEventListener('submit', e=>this.submit(e));
   this.shadowRoot.addEventListener('change', e=>this.change(e));
+  this.shadowRoot.addEventListener('pointerdown',e=>{this.startDrag(e);this.startTouchAction(e);});
+  this.shadowRoot.addEventListener('pointermove',e=>this.moveDrag(e));
+  this.shadowRoot.addEventListener('pointerup',e=>{this.endDrag(e);this.endTouchAction(e);});
+  this.shadowRoot.addEventListener('pointercancel',e=>{this.endDrag(e);this.touchAction=null;});
+  this.shadowRoot.addEventListener('keydown',e=>this.sceneKey(e));
   this._ready=()=>{this.online=true;this.refresh();};
   this._offline=()=>{this.online=false;this.render();};
   this._visibility=()=>{if(!document.hidden)this.refresh();};
@@ -96,8 +103,10 @@ class FamilyFitnessPanel extends HTMLElement {
  runFor(t){return this.data.runs.find(r=>r.id===t.run_id);}
  runArgs(t){const r=this.runFor(t);return r?{run_id:r.id}:{task_id:t.id};}
  render() {
+  if(this.drag)return;
   const root=this.shadowRoot.querySelector('.app');
   if(!this.data){root.innerHTML=`<div class="loading">${icon('home')}<h1>Рух - ТЕХНіКА</h1><p>${esc(this.loadError||'Відкриваємо вашу оселю…')}</p>${this.button('refresh','Спробувати ще')}</div>`;return;}
+  const scoreWidths=new Map([...root.querySelectorAll('.score-meter')].map(node=>[node.dataset.profile,node.firstElementChild.style.width]));
   const p=this.profile;
   const title={home:'Мій затишок',tasks:'Мої завдання',family:'Наша сім’я',shop:'Крамниця',admin:'Батьківська майстерня'}[this.tab];
   root.innerHTML=`<div class="shell">
@@ -109,26 +118,20 @@ class FamilyFitnessPanel extends HTMLElement {
    <nav aria-label="Розділи гри">${[['home','Дім','home'],['tasks','Завдання','tasks'],['family','Сім’я','family'],['shop','Крамниця','shop']].map(([t,label,i])=>this.button('tab',`${icon(i)}<span>${label}</span>`,`data-tab="${t}" aria-current="${t===this.tab?'page':'false'}"`,this.tab===t?'selected':'')).join('')}</nav>
    <footer>Власний світ — крок за кроком <span>α ${esc(this.data.version)}</span></footer>
   </div>`;
+  for(const node of root.querySelectorAll('.score-meter')){
+   const bar=node.firstElementChild,target=bar.style.width,previous=scoreWidths.get(node.dataset.profile);
+   if(previous!==undefined&&previous!==target){
+    bar.style.transition='none';bar.style.width=previous;void bar.offsetWidth;bar.style.transition='';
+    requestAnimationFrame(()=>{if(bar.isConnected)bar.style.width=target;});
+   }
+  }
  }
  content(){
   if(this.tab==='home')return `<div class="home-grid"><section class="home-world">${this.world()}</section><section class="home-quests"><div class="section-title"><h2>${icon('tasks')} Завдання на сьогодні</h2><span>${dateLabel(this.data.day)}</span></div>${this.taskList(false)}${this.leaderboard(true)}</section></div>`;
   if(this.tab==='tasks')return `<div class="section-title"><h2>${icon('tasks')} Особистий план</h2><span>${dateLabel(this.data.day)}</span></div><div class="notice">Мета — регулярність. Відпочинок і хворобу можна позначити без втрати заробленого.</div>${this.taskList(true)}${this.history()}`;
-  if(this.tab==='family')return `${this.leaderboard(false)}<div class="section-title"><h2>Зазирнути в гості</h2><span>Кожен будує по-своєму</span></div><div class="family-grid">${this.data.profiles.map(p=>`<article class="panel person">${this.avatar(p,'large')}<h3>${esc(p.name)}</h3><p>Рівень ${p.level} · ${fmt(p.points)} очок тижня</p><p class="muted">Сьогодні: ${p.plan.done} / ${p.plan.total}${p.plan.skipped?` · пропущено ${p.plan.skipped}`:''}</p>${this.button('visit',`${icon('home')} До оселі`,`data-id="${p.id}"`,'gold')}</article>`).join('')}</div>`;
+  if(this.tab==='family')return `${this.leaderboard(false)}<div class="section-title"><h2>Зазирнути в гості</h2><span>Кожен будує по-своєму</span></div><div class="family-grid">${this.data.profiles.map(p=>`<article class="panel person">${this.avatar(p,'large')}<h3>${esc(p.name)}</h3><p>Рівень ${p.level} · ${fmt(p.points)} очок за весь час</p><p class="muted">Сьогодні: ${p.plan.done} / ${p.plan.total}${p.plan.skipped?` · пропущено ${p.plan.skipped}`:''}</p>${this.button('visit',`${icon('home')} До оселі`,`data-id="${p.id}"`,'gold')}</article>`).join('')}</div>`;
   if(this.tab==='shop')return this.shop();
   return this.admin();
- }
- world(){
-  const p=this.profile,scene=this.scene,items=Object.fromEntries(this.data.catalog.map(i=>[i.id,i]));
-  const slots=this.data.slots[scene],layout=p.layout[scene];
-  return `<div class="world panel"><div class="world-heading"><span>${scene==='room'?'Тепло починається вдома':'Твій маленький острів'}</span><div class="segmented">${this.button('scene',`${icon('home')} Кімната`,'data-scene="room"',scene==='room'?'active':'')}${this.button('scene',`${icon('island')} Острів`,'data-scene="island"',scene==='island'?'active':'')}</div></div>
-   <div class="scene ${scene}" style="background-image:url('${BASE}assets/${scene}-base.png')" role="group" aria-label="${scene==='room'?'Кімната':'Острів'} ${esc(p.name)}">
-   ${scene==='room'?`<div class="wall-finish finish-${esc(p.finish?.wall||'warm')}"></div><div class="floor-finish finish-${esc(p.finish?.floor||'oak')}"></div>`:''}
-   ${Object.entries(slots).map(([id,s])=>{
-    const item=items[layout[id]],coords=`left:${s.x}%;top:${s.y}%;width:${s.w}%;z-index:${s.layer};`;
-    return `${item?this.art(item,`piece kind-${item.kind}`,coords):''}${this.decorating&&this.writable?this.button('slot',`${icon('plus')}<span>${esc(s.label)}</span>`,`data-slot="${id}" style="left:${s.x}%;top:${s.y}%;"`,'slot-target'):''}`;
-   }).join('')}
-   ${this.art({sprite:p.avatar,cols:2,rows:2,sheet:'avatars.png'},'piece hero',`left:${scene==='room'?61:52}%;top:${scene==='room'?79:70}%;width:${scene==='room'?22:15}%;z-index:5;`)}
-   </div><div class="world-bottom">${this.writable?this.button('decorate',`${icon('brush')} ${this.decorating?'Готово':'Прикрасити'}`,'','gold decorate'): '<span class="muted">Оселя відкрита для гостей</span>'}<p>${this.decorating?'Вибери місце — приміряй предмет зі своєї колекції.':'Трохи руху сьогодні — більше затишку завтра.'}</p>${this.decorating&&this.writable&&scene==='room'?`<div class="finish-controls">${this.select('Відтінок стін','finish-wall',[['warm','Теплий'],['lavender','Лаванда'],['sage','Шавлія']],p.finish?.wall||'warm')}${this.select('Деревина підлоги','finish-floor',[['oak','Дуб'],['honey','Медова'],['dark','Темна']],p.finish?.floor||'oak')}</div>`:''}</div></div>`;
  }
  taskList(all){
   const tasks=this.data.tasks.filter(t=>t.profile_id===this.profileId && (all||t.due));
@@ -143,11 +146,11 @@ class FamilyFitnessPanel extends HTMLElement {
   const percent=done||pending?100:t.kind==='check'?0:Math.min(100,value/t.target*100);
   const label=done?'Виконано':pending?'Чекає підтвердження':skipped?`Пропуск: ${r.reason}`:weeklyDone?'Ціль тижня закрита':t.kind==='check'?'Готові до маленької перемоги?':`${fmt(value)} / ${fmt(t.target)} ${t.unit}`;
   const active=r?.started;
-  return `<article class="task-card ${done?'completed':''}" data-card="${task.id}"><div class="task-icon ${t.kind}">${icon(t.kind==='timer'?'timer':t.kind==='count'?'walk':'check')}</div><div class="task-main"><div class="task-title"><h3>${esc(t.name)}</h3><span class="reward">${icon('coin')} +${t.reward}</span></div><div class="task-status" ${t.kind==='timer'&&!done&&!pending?`data-clock="${task.id}"`:''}>${esc(label)}</div><div class="progress"><i ${t.kind==='timer'&&!done&&!pending?`data-bar="${task.id}"`:''} style="width:${percent}%"></i></div>${task.schedule==='weekly'?`<div class="muted week-line">За тиждень ${task.weekly_done} / ${task.weekly_goal}${task.weekly_pending?` · очікує ${task.weekly_pending}`:''} · бонус +20</div>`:''}${r?.reason&&status==='rejected'?`<div class="reason">${esc(r.reason)}</div>`:''}</div>
+  return `<article class="task-card ${done?'completed':''}" data-card="${task.id}"><div class="task-icon ${t.kind}">${icon(t.kind==='timer'?'timer':t.kind==='count'?'walk':'check')}</div><div class="task-main"><div class="task-title"><h3>${esc(t.name)}</h3><span class="reward">${icon('coin')} +${t.reward}</span></div><div class="task-status" ${t.kind==='timer'&&!done&&!pending?`data-clock="${task.id}"`:''}>${esc(label)}</div>${t.repetitions?`<div class="muted sets-line">${t.target} підходи × ${t.repetitions} повторень</div><div class="set-dots" aria-label="Прогрес підходів">${Array.from({length:Math.min(100,t.target)},(_,i)=>`<span class="${i<value||done||pending?'set-done':''}">${i+1}</span>`).join('')}</div>`:''}<div class="progress"><i ${t.kind==='timer'&&!done&&!pending?`data-bar="${task.id}"`:''} style="width:${percent}%"></i></div>${task.schedule==='weekly'?`<div class="muted week-line">За тиждень ${task.weekly_done} / ${task.weekly_goal}${task.weekly_pending?` · очікує ${task.weekly_pending}`:''} · бонус +20</div>`:''}${r?.reason&&status==='rejected'?`<div class="reason">${esc(r.reason)}</div>`:''}</div>
   <div class="task-actions">${this.writable&&task.due&&!weeklyDone?done?icon('check'):pending?'<span class="pill">Очікує</span>':skipped?this.button('run','Відновити',`data-cmd="reopen" data-task="${task.id}"`,'small'): `${t.kind==='timer'?this.button('run',icon(active?'pause':'play'),`data-cmd="${active?'pause':'start'}" data-task="${task.id}" aria-label="${active?'Пауза':'Почати'} ${esc(t.name)}"`,'round'):''}${t.kind==='count'?`${this.button('count','−',`data-task="${task.id}" data-delta="-1" aria-label="Зменшити кількість"`,'round')}${this.button('count','+',`data-task="${task.id}" data-delta="1" aria-label="Додати один"`,'round')}${this.button('quantity','Ввести',`data-task="${task.id}"`,'small bare')}`:''}${this.button('finish',t.kind==='check'?'Виконано':icon('check'),`data-task="${task.id}" aria-label="Підтвердити ${esc(t.name)}"`,'gold small')}${this.button('skip','Пропустити',`data-task="${task.id}"`,'small bare')}`:done?icon('check'):''}</div></article>`;
  }
  leaderboard(compact){
-  return `<section class="panel leaderboard"><div class="section-title"><h2>${icon('trophy')} Рейтинг тижня</h2>${!compact?`<span>Від ${dateLabel(this.data.week)}</span>`:''}</div><div class="scores">${this.data.profiles.map(p=>this.button('visit',`${this.avatar(p)}<div><strong>${fmt(p.points)}</strong><span>${esc(p.name)}</span></div><small>${p.rank}</small>`,`data-id="${p.id}" aria-label="Оселя ${esc(p.name)}, ${p.points} очок"`,p.rank===1?'leader':'')).join('')}</div>${!compact?'<p class="muted">Покупки не впливають на рейтинг. За однакових очок — спільне місце. Основний план: до 30 очок на день.</p>':''}</section>`;
+  return `<section class="panel leaderboard"><div class="section-title"><h2>${icon('trophy')} Рейтинг за весь час</h2>${!compact?`<span>Усі зараховані заняття</span>`:''}</div><div class="scores">${this.data.profiles.map(p=>this.button('visit',`${this.avatar(p)}<div><strong>${fmt(p.points)}</strong><span>${esc(p.name)}</span></div><small>${p.rank}</small><span class="score-meter" data-profile="${p.id}" role="progressbar" aria-label="Очки ${esc(p.name)} відносно лідера" aria-valuemin="0" aria-valuemax="${Math.max(1,...this.data.profiles.map(x=>x.points))}" aria-valuenow="${Math.max(0,p.points)}"><i style="width:${Math.max(0,p.points)/Math.max(1,...this.data.profiles.map(x=>x.points))*100}%"></i></span>`,`data-id="${p.id}" aria-label="Оселя ${esc(p.name)}, ${p.points} очок"`,p.rank===1?'leader':'')).join('')}</div>${!compact?'<p class="muted">Усі зараховані очки від початку гри. Покупки не впливають на рейтинг. За однакових очок — спільне місце. Основний план: до 30 очок на день.</p>':''}</section>`;
  }
  shop(){
   const p=this.profile;
@@ -168,8 +171,8 @@ class FamilyFitnessPanel extends HTMLElement {
   const tasks=this.data.tasks.filter(t=>t.profile_id===p.id);
   const budget=tasks.filter(t=>t.due).reduce((s,t)=>s+t.reward,0);
   return `<div class="admin-actions">${this.button('profile-new',`${icon('plus')} Профіль`,'','gold')}${this.button('task-new',`${icon('plus')} Завдання`,'','gold')}${this.button('adjust','Коригування монет')}${this.button('refresh',icon('arrow'),'aria-label="Оновити"','round')}</div>
-   <section class="panel"><h2>Сімейні профілі</h2><div class="profile-list">${this.data.profiles.map(x=>`<div>${this.avatar(x)}<div><strong>${esc(x.name)}</strong><small>${x.role==='parent'?'Батьки':'Учасник'}${this.data.admin?(x.user_id?' · HA прив’язано':' · без прив’язки'):''}</small></div>${this.button('profile-edit','Змінити',`data-id="${x.id}"`,'small')}</div>`).join('')}</div></section>
-   <section class="panel"><div class="section-title"><h2>Завдання · ${esc(p.name)}</h2>${this.button('examples','Додати 3 приклади','','small')}</div><p class="muted">План на сьогодні: ${budget} можливих очок до обмеження ${this.data.daily_cap}. Узгодьте однаковий бюджет для всіх. Приклади потребують ваших особистих цілей.</p>${tasks.map(t=>`<div class="admin-row"><span><strong>${esc(t.name)}</strong><small>${({check:'Позначка',timer:'Таймер',count:'Кількість'})[t.kind]} · ${t.schedule==='weekly'?`${t.weekly_goal} за тиждень`:t.schedule==='days'?'вибрані дні':'щодня'} · +${t.reward}</small></span>${this.button('task-edit','Змінити',`data-id="${t.id}"`,'small')}${this.button('task-archive','В архів',`data-id="${t.id}"`,'small bare')}</div>`).join('')||'<p>Завдань поки немає.</p>'}</section>
+   ${this.familyTasks()}<section class="panel"><h2>Сімейні профілі</h2><div class="profile-list">${this.data.profiles.map(x=>`<div>${this.avatar(x)}<div><strong>${esc(x.name)}</strong><small>${x.role==='parent'?'Батьки':'Учасник'}${this.data.admin?(x.user_id?' · HA прив’язано':' · без прив’язки'):''}</small></div>${this.button('profile-edit','Змінити',`data-id="${x.id}"`,'small')}</div>`).join('')}</div></section>
+   <section class="panel"><div class="section-title"><h2>Завдання · ${esc(p.name)}</h2>${this.button('examples','Додати 3 приклади','','small')}</div><p class="muted">План на сьогодні: ${budget} можливих очок до обмеження ${this.data.daily_cap}. Узгодьте однаковий бюджет для всіх. Приклади потребують ваших особистих цілей.</p>${tasks.map(t=>`<div class="admin-row"><span><strong>${esc(t.name)}</strong><small>${({check:'Позначка',timer:'Таймер',count:'Кількість'})[t.kind]} · ${t.schedule==='weekly'?`${t.weekly_goal} за тиждень`:t.schedule==='days'?'вибрані дні':'щодня'} · +${t.reward}</small></span>${this.button('task-edit','Змінити',`data-id="${t.id}"`,'small')}${this.button('family-task-source','Для всіх',`data-id="${t.id}"`,'small')}${this.button('task-archive','В архів',`data-id="${t.id}"`,'small bare')}</div>`).join('')||'<p>Завдань поки немає.</p>'}</section>
    <section class="panel"><h2>Очікують підтвердження · ${pending.length}</h2>${pending.map(r=>`<div class="admin-row"><span><strong>${esc(r.terms.name)}</strong><small>${esc(this.data.profiles.find(x=>x.id===r.profile_id)?.name)} · ${r.date}</small></span>${this.button('approval','Зарахувати',`data-id="${esc(r.id)}" data-cmd="approve"`,'gold small')}${this.button('approval','Відхилити',`data-id="${esc(r.id)}" data-cmd="reject"`,'small')}</div>`).join('')||'<p class="muted">Усі підтвердження опрацьовані.</p>'}</section>
    ${old.length?`<section class="panel"><h2>Таймери минулих днів</h2>${old.map(r=>`<div class="admin-row"><span>${esc(r.terms.name)} · ${r.date}</span>${this.button('old-pause','Пауза',`data-id="${esc(r.id)}"`,'small')}${this.button('old-finish','Підтвердити заняття',`data-id="${esc(r.id)}"`,'small gold')}</div>`).join('')}</section>`:''}
    <section class="panel"><h2>Зараховані виконання</h2>${this.data.runs.filter(r=>r.profile_id===p.id&&r.status==='approved').slice(-10).reverse().map(r=>`<div class="admin-row"><span>${esc(r.terms.name)}<small>${r.date}</small></span>${this.button('revoke','Виправити',`data-id="${esc(r.id)}"`,'small')}</div>`).join('')||'<p class="muted">Зарахувань поки немає.</p>'}</section>${this.history()}`;
@@ -194,7 +197,7 @@ class FamilyFitnessPanel extends HTMLElement {
    const id=requestId||createRequestId();
    const response=await this._hass.callWS({type:'family_fitness/action',command,args,request_id:id});
    this.receive(response.state);this.message(response.result?.pending?'Виконання чекає підтвердження':response.result?.reward?`Чудово! +${response.result.reward} XP та монет`:success);return true;
-  }catch(e){const message=e.message||'Дію не збережено. Перевірте зв’язок.';this.message(message);const error=this.shadowRoot.querySelector('.form-error');if(error){error.textContent=message;error.hidden=false;}return false;}
+  }catch(e){const message=e.message||'Дію не збережено. Перевірте зв’язок.';this.lastError=message;this.message(message);const error=this.shadowRoot.querySelector('.form-error');if(error){error.textContent=message;error.hidden=false;}return false;}
   finally{this.busy=false;this.render();}
  }
  modal(title,body,form=null){
@@ -232,22 +235,12 @@ class FamilyFitnessPanel extends HTMLElement {
    `<label>Коротка інструкція<textarea name="description" maxlength="500">${esc(t?.description||'')}</textarea></label>`+
    this.select('Як виконуємо','kind',[['check','Позначка «Виконано»'],['timer','Таймер у хвилинах'],['count','Кількість / підходи / відстань']],t?.kind||'check')+
    `<div class="form-row" data-task-fields="target">${this.field('Ціль','target',t?.target||1,'number','min="0.01" max="10000" step="0.01" required')}${this.field('Одиниця','unit',t?.unit||'разів','text','required maxlength="20"')}</div>`+
+   this.field('Повторень у підході (0 — звичайна кількість)','repetitions',t?.repetitions||0,'number','min="0" max="1000" step="1" required')+
    this.select('Розклад','schedule',[['daily','Щодня'],['days','Вибрані дні'],['weekly','Кілька разів на тиждень']],t?.schedule||'daily')+
    `<fieldset data-task-fields="days"><legend>Дні для розкладу «Вибрані дні»</legend><div class="weekdays">${['Пн','Вт','Ср','Чт','Пт','Сб','Нд'].map((label,i)=>`<label><input name="days" type="checkbox" value="${i}" ${(t?.days||[0,1,2,3,4,5,6]).includes(i)?'checked':''}>${label}</label>`).join('')}</div></fieldset>`+
    `<div class="form-row"><span data-task-fields="weekly">${this.field('Виконань на тиждень','weekly_goal',t?.weekly_goal||3,'number','min="1" max="7" step="1" required')}</span>${this.field('Винагорода XP / монети','reward',t?.reward??10,'number','min="0" max="1000" step="1" required')}</div>`+
    `<label class="check-label"><input name="approval" type="checkbox" ${t?.approval?'checked':''}> Потрібне підтвердження батьків</label><p class="muted">Таймер використовує хвилини. Зміни не переписують уже початі виконання; тижневі умови зберігаються до кінця поточного тижня.</p>`,'task');
   this.updateTaskFields();
- }
- slotForm(slotId,itemId=null){
-  const slot=this.data.slots[this.scene][slotId],p=this.profile;
-  this.editSlot=slotId;
-  const items=this.data.catalog.filter(i=>p.inventory.includes(i.id)&&(i.scene===this.scene||i.scene==='both')&&slot.kinds.includes(i.kind));
-  this.modal(slot.label,`<p class="muted">Виберіть предмет для попереднього перегляду. Зміна збережеться після «Поставити».</p><div class="inventory-grid">${items.map(i=>this.button('preview-item',`${this.art(i,'product')}<span>${esc(i.name)}</span>`,`data-item="${i.id}"`)).join('')||'<p>Сумісних предметів поки немає.</p>'}</div><div class="item-preview"></div>${this.button('remove-item','Прибрати предмет у колекцію','','small bare')}${this.button('open-shop','До крамниці','','small')}`);
-  if(itemId)this.previewItem(itemId);
- }
- previewItem(id){
-  const i=this.data.catalog.find(i=>i.id===id);this.previewId=id;
-  this.shadowRoot.querySelector('.item-preview').innerHTML=`${this.art(i,'product')}<strong>${esc(i.name)}</strong>${this.button('place-item','Поставити сюди','','gold')}`;
  }
  async submit(event){
   event.preventDefault();if(this.disabled)return;
@@ -255,14 +248,15 @@ class FamilyFitnessPanel extends HTMLElement {
   const form=event.target,fd=new FormData(form),kind=form.dataset.form;let ok=false;
   const submit=form.querySelector('[type=submit]');if(submit)submit.disabled=true;
   try{
-   if(kind==='profile'){
+   if(kind==='family-task'){ok=await this.submitFamily(form);
+   }else if(kind==='profile'){
     const args={name:fd.get('name'),avatar:Number(fd.get('avatar'))};
     if(this.editProfile)args.id=this.editProfile;
     if(this.data.admin){args.user_id=fd.get('user_id');args.role=fd.get('role');}
     ok=await this.act('profile_save',args,'Профіль збережено');
    }else if(kind==='task'){
     const args=Object.fromEntries(fd);args.days=fd.getAll('days').map(Number);args.approval=fd.has('approval');
-    for(const k of ['target','weekly_goal','reward'])args[k]=Number(args[k]??({target:1,weekly_goal:3,reward:10})[k]);
+    for(const k of ['target','weekly_goal','reward','repetitions'])args[k]=Number(args[k]??({target:1,weekly_goal:3,reward:10,repetitions:0})[k]);
     if(args.kind==='timer')args.unit='хв';else if(args.kind==='check')args.unit='раз';
     if(this.editTask)args.id=this.editTask;
     ok=await this.act('task_save',args,'Завдання збережено');
@@ -288,11 +282,18 @@ class FamilyFitnessPanel extends HTMLElement {
    const node=form.querySelector(`[data-task-fields="${group}"]`);node.hidden=!visible;
    node.querySelectorAll('input').forEach(input=>input.disabled=!visible);
   }
+  form.elements.repetitions.disabled=kind!=='count';form.elements.repetitions.closest('label').hidden=kind!=='count';
   form.elements.unit.disabled=kind!=='count';
   if(kind==='timer')form.elements.unit.value='хв';
  }
  change(event){
+  if(this.disabled)return;
+  if(event.target.name?.startsWith('object-')&&this.sceneDraft){
+   const value=Number(event.target.value);if(Number.isFinite(value)){const p={...this.objectPoint(this.selectedObject),[event.target.name==='object-x'?'x':'y']:value};this.setObjectPoint(this.selectedObject,p);}this.render();return;
+  }
+  if(event.target.closest('form')?.dataset.form==='family-task'){this.updateFamilyFields();return;}
   if(event.target.name?.startsWith('finish-')){
+   if(this.sceneDraft){this.sceneDraft.finish[event.target.name.slice(7)]=event.target.value;this.render();return;}
    this.act('finish',{profile_id:this.profileId,surface:event.target.name.slice(7),value:event.target.value},'Оздоблення оновлено');return;
   }
   const form=event.target.closest('form');
@@ -302,35 +303,36 @@ class FamilyFitnessPanel extends HTMLElement {
   if(event.target===this.shadowRoot.querySelector('.overlay')){this.closeModal();return;}
   const node=event.target.closest?.('[data-action]');if(!node||node.disabled)return;
   const action=node.dataset.action,d=node.dataset;
+  if(this.sceneDraft&&['tab','visit','my-home','admin','manage','open-shop'].includes(action)){
+   this.leaveSceneNode=node;
+   this.modal('Зберегти облаштування?',`<p>У вас є відкрита чернетка оселі.</p>${this.button('scene-leave-save','Зберегти й перейти','','gold')}${this.button('scene-leave-discard','Скасувати зміни й перейти')}`);return;
+  }
+  if(await this.sceneAction(action,d))return;
+  if(action==='family-task-new'){this.familyTaskForm();return;}
+  if(action==='family-task-edit'){this.familyTaskForm(d.group);return;}
+  if(action==='family-task-source'){const t=this.data.tasks.find(t=>t.id===d.id);this.familyTaskForm(t.group_id||null,t.group_id?null:t.id);return;}
+
   if(action==='menu'){this.dispatchEvent(new Event('hass-toggle-menu',{bubbles:true,composed:true}));return;}
   if(action==='close'){this.closeModal();return;}
   if(action==='refresh'){await this.refresh();return;}
   if(action==='tab'){this.tab=d.tab;this.decorating=false;this.render();return;}
-  if(action==='scene'){this.shopFilter=null;this.scene=d.scene;this.render();return;}
+  if(action==='scene'){this.shopFilter=null;this.scene=d.scene;this.selectedObject='hero';this.render();return;}
   if(action==='admin'){this.tab='admin';this.render();return;}
   if(action==='visit'){this.profileId=d.id;this.manageGuest=false;this.tab='home';this.decorating=false;this.render();return;}
   if(action==='my-home'){this.profileId=this.data.profiles.find(p=>p.own)?.id;this.manageGuest=false;this.render();return;}
   if(action==='manage'){this.manageGuest=!this.manageGuest;this.render();return;}
-  if(action==='decorate'){this.decorating=!this.decorating;this.render();return;}
   if(action==='profile-new'||action==='profile-edit'){await this.profileForm(d.id);return;}
   if(action==='task-new'||action==='task-edit'){this.taskForm(d.id);return;}
   if(action==='task-archive'){
    this.modal('Перенести завдання в архів?',`<p>Історія виконань і зароблені винагороди збережуться.</p>${this.button('archive-confirm','В архів',`data-id="${d.id}"`,'gold')}`);return;
   }
   if(action==='archive-confirm'){if(await this.act('task_archive',{task_id:d.id}))this.closeModal();return;}
-  if(action==='slot'){this.slotForm(d.slot);return;}
-  if(action==='preview-item'){this.previewItem(d.item);return;}
-  if(action==='place-item'||action==='remove-item'){
-   if(await this.act('place',{profile_id:this.profileId,scene:this.scene,slot:this.editSlot,item_id:action==='place-item'?this.previewId:null},'Оселю оновлено'))this.closeModal();return;
-  }
   if(action==='shop-filter'){this.shopFilter=d.filter;this.render();return;}
   if(action==='open-shop'){this.closeModal();this.tab='shop';this.render();return;}
   if(action==='use'){
-   const i=this.data.catalog.find(i=>i.id===d.item);if(i.scene!=='both')this.scene=i.scene;this.tab='home';this.decorating=true;this.render();
-   const slots=Object.entries(this.data.slots[this.scene]).filter(([,s])=>s.kinds.includes(i.kind));
-   this.modal('Куди поставити?',`<div class="place-options">${slots.map(([id,s])=>this.button('choose-slot',s.label,`data-slot="${id}" data-item="${i.id}"`)).join('')}</div>`);return;
+   const item=this.data.catalog.find(i=>i.id===d.item);if(item.scene!=='both')this.scene=item.scene;
+   this.tab='home';this.beginScene();await this.sceneAction('scene-add',{item:item.id});return;
   }
-  if(action==='choose-slot'){this.slotForm(d.slot,d.item);return;}
   if(action==='buy'){
    const i=this.data.catalog.find(i=>i.id===d.item);
    this.modal('Додати затишку?',`${this.art(i,'product big')}<h3>${esc(i.name)}</h3><p>Вартість: ${i.price} монет. Предмет залишиться у вашій колекції.</p>${this.button('buy-confirm',`Придбати за ${i.price} ◉`,`data-item="${i.id}"`,'gold')}`);return;
@@ -342,7 +344,7 @@ class FamilyFitnessPanel extends HTMLElement {
   }
   if(action==='quantity'){
    const task=this.data.tasks.find(t=>t.id===d.task),r=this.runFor(task),t=r?.terms||task;this.quantityTask=task.id;
-   this.modal('Ваш прогрес',this.field(`${esc(t.name)} · ${esc(t.unit)}`,'quantity',r?.progress||0,'number',`min="0" max="${t.target}" step="0.01" required`),'quantity');return;
+   this.modal('Ваш прогрес',this.field(`${esc(t.name)} · ${esc(t.unit)}`,'quantity',r?.progress||0,'number',`min="0" max="${t.target}" step="${t.repetitions?1:0.01}" required`),'quantity');return;
   }
   if(action==='finish'){
    const task=this.data.tasks.find(t=>t.id===d.task),t=this.runFor(task)?.terms||task;this.finishTask=task.id;
@@ -376,4 +378,5 @@ class FamilyFitnessPanel extends HTMLElement {
   }
  }
 }
+Object.assign(FamilyFitnessPanel.prototype,createSceneEditor({esc,icon,BASE}),createFamilyWorkshop({esc,icon}));
 if(!customElements.get('family-fitness-panel'))customElements.define('family-fitness-panel',FamilyFitnessPanel);

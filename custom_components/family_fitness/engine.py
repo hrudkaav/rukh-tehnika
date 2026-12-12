@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from .catalog import CATALOG, SLOTS, STARTER_ITEMS, starter_layout
 from .const import VERSION
+from .scene import ZONES, HEROES, WIDTHS, polygon, nearest, default_objects, migrate_profile
 
 
 class GameError(ValueError):
@@ -49,6 +50,8 @@ class Engine:
         if self.state.get("schema") != 1:
             raise GameError("Невідома версія даних. Збережені дані не змінено.")
         self.zone = ZoneInfo(timezone)
+        for profile in self.state["profiles"].values():
+            migrate_profile(profile)
 
     def local(self, now):
         return now.astimezone(self.zone)
@@ -211,6 +214,7 @@ class Engine:
                 "layout": starter_layout(), "finish": {"wall": "warm", "floor": "oak"}, "active": True}
             p.update(name=text(a.get("name"), 40), avatar=number(a.get("avatar", 0), 0, 3, True),
                      user_id=uid, role=role)
+            migrate_profile(p)
             self.state["profiles"][pid] = p
             self.log(actor, now, pid, "profile", "Оновлення профілю")
             return {"id": pid}
@@ -220,6 +224,8 @@ class Engine:
             pid = a.get("profile_id")
             self.profile(pid)
             old = self.state["tasks"].get(a.get("id"))
+            if old and old.get("group_id") and a.get("kind") != old["kind"]:
+                raise GameError("Для іншого типу спільної вправи створіть нове завдання.")
             if old and old["profile_id"] != pid:
                 raise GameError("Для іншого учасника створіть окреме завдання.")
             kind, schedule = a.get("kind"), a.get("schedule", "daily")
@@ -241,9 +247,50 @@ class Engine:
                  "approval": bool(a.get("approval", False)), "active": bool(a.get("active", True))}
             if kind == "check":
                 t["target"] = 1
+            t["repetitions"] = number(a.get("repetitions", old.get("repetitions", 0) if old else 0), 0, 1000, True)
+            if t["repetitions"] and (kind != "count" or t["target"] != int(t["target"])):
+                raise GameError("Для підходів потрібна ціла кількість підходів.")
+            if old and old.get("group_id"):
+                t["group_id"] = old["group_id"]
             self.state["tasks"][tid] = t
             self.log(actor, now, pid, "task", f"Завдання: {t['name']}")
             return {"id": tid}
+
+        if command == "tasks_save_family":
+            self.require_parent(actor)
+            rows=a.get("members")
+            if not isinstance(rows,list) or not 1 <= len(rows) <= 20:
+                raise GameError("Виберіть від 1 до 20 учасників.")
+            ids=[row.get("profile_id") for row in rows if isinstance(row,dict)]
+            if len(ids)!=len(rows) or len(set(ids))!=len(ids):
+                raise GameError("Учасники не повинні повторюватися.")
+            group=a.get("group_id")
+            existing=[t for t in self.state["tasks"].values() if group and t.get("group_id")==group]
+            if group and not existing:
+                raise GameError("Спільну вправу не знайдено. Оновіть сторінку.")
+            if existing and any(t['kind'] != a.get('kind') for t in existing):
+                raise GameError("Для іншого способу виконання створіть нову спільну вправу.")
+            group=group or uuid4().hex
+            base=self.state['tasks'].get(a.get('source_task_id'))
+            if a.get('source_task_id') and (not base or not base['active'] or base.get('group_id')):
+                raise GameError("Вихідне завдання недоступне для об’єднання.")
+            if base and base['profile_id'] not in ids:
+                raise GameError("Залиште автора вихідного завдання серед учасників.")
+            common={key:a.get(key) for key in ['name','description','kind','schedule','days','weekly_goal','reward','approval'] if key in a}
+            result=[]
+            for row in rows:
+                pid=row['profile_id'];self.profile(pid)
+                old=next((t for t in existing if t['profile_id']==pid),None)
+                if base and base['profile_id']==pid:old=base
+                args={**common,'profile_id':pid,'target':row.get('target',1),
+                      'unit':a.get('unit','разів'),'repetitions':row.get('repetitions',0)}
+                if old:args['id']=old['id']
+                tid=self._apply(actor,'task_save',args,now)['id']
+                self.state['tasks'][tid]['group_id']=group
+                result.append(tid)
+            for old in existing:
+                if old['profile_id'] not in ids:old['active']=False
+            return {'group_id':group,'task_ids':result}
 
         if command == "task_archive":
             self.require_parent(actor)
@@ -308,7 +355,10 @@ class Engine:
             elif command == "progress":
                 if t["kind"] != "count":
                     raise GameError("Для цього завдання кількість не вводиться.")
-                r["progress"] = max(0, min(t["target"], r["progress"] + number(a.get("delta"), -10000, 10000)))
+                delta=number(a.get("delta"), -10000, 10000)
+                if t.get("repetitions") and delta != int(delta):
+                    raise GameError("Підходи позначаються цілими числами.")
+                r["progress"] = max(0, min(t["target"], r["progress"] + delta))
                 r["status"] = "active"
             elif command == "complete":
                 # Historical sessions must be explicitly handled by a parent.
@@ -352,6 +402,7 @@ class Engine:
             slot = SLOTS.get(scene, {}).get(slot_id)
             if not slot:
                 raise GameError("Місце не знайдено.")
+            replaced = p["layout"][scene].get(slot_id)
             if item_id:
                 item = CATALOG.get(item_id)
                 if not item or item_id not in p["inventory"] or item["scene"] not in (scene, "both") or item["kind"] not in slot["kinds"]:
@@ -363,8 +414,44 @@ class Engine:
                 p["layout"][scene][slot_id] = item_id
             else:
                 p["layout"][scene].pop(slot_id, None)
+            if replaced:p['objects'][scene].pop(replaced,None)
+            if item_id:
+                for placed in p['objects'].values():placed.pop(item_id,None)
+                p['objects'][scene][item_id]=nearest({'x':slot['x'],'y':slot['y']},polygon(scene,item_id))
+            p['scene_revision']+=1
             self.log(actor, now, p["id"], "decorate", "Зміна облаштування")
             return {}
+
+        if command == "scene_save":
+            p=self.access(actor,a.get('profile_id'))
+            if a.get('expected_revision') != p['scene_revision']:
+                raise GameError("Оселю змінено на іншому пристрої. Скасуйте чернетку й відкрийте прикрашання знову.")
+            objects=a.get('objects');heroes=a.get('heroes');finish=a.get('finish')
+            if not isinstance(objects,dict) or set(objects)!={'room','island'} or not isinstance(heroes,dict) or set(heroes)!={'room','island'}:
+                raise GameError("Некоректні дані оселі.")
+            cleaned={'room':{},'island':{}};seen=set();clean_heroes={}
+            def point(value,scene,item_id):
+                if not isinstance(value,dict) or set(value)!={'x','y'}:
+                    raise GameError("Некоректне розташування.")
+                pos={'x':number(value.get('x'),0,100),'y':number(value.get('y'),0,100)}
+                projected=nearest(pos,polygon(scene,item_id))
+                if abs(projected['x']-pos['x'])+abs(projected['y']-pos['y'])>.01:
+                    raise GameError("Розмістіть предмет у межах підлоги, саду або стіни.")
+                return pos
+            for scene in cleaned:
+                if not isinstance(objects[scene],dict) or len(objects[scene])>len(CATALOG):
+                    raise GameError("Некоректна колекція предметів.")
+                for item_id,pos in objects[scene].items():
+                    item=CATALOG.get(item_id)
+                    if not item or item_id not in p['inventory'] or item['scene'] not in (scene,'both') or item_id in seen:
+                        raise GameError("Предмет не придбано, повторено або він належить іншій сцені.")
+                    seen.add(item_id);cleaned[scene][item_id]=point(pos,scene,item_id)
+                clean_heroes[scene]=point(heroes[scene],scene,'hero')
+            if not isinstance(finish,dict) or set(finish)!={'wall','floor'} or finish['wall'] not in ('warm','lavender','sage') or finish['floor'] not in ('oak','honey','dark'):
+                raise GameError("Невідоме оздоблення.")
+            p.update(objects=cleaned,heroes=clean_heroes,finish=deepcopy(finish),scene_revision=p['scene_revision']+1)
+            self.log(actor,now,p['id'],'decorate','Збереження вільного розташування')
+            return {'scene_revision':p['scene_revision']}
 
         if command == "finish":
             p = self.access(actor, a.get("profile_id"))
@@ -373,6 +460,7 @@ class Engine:
             if surface not in choices or value not in choices[surface]:
                 raise GameError("Невідомий варіант оздоблення.")
             p.setdefault("finish", {"wall": "warm", "floor": "oak"})[surface] = value
+            p["scene_revision"]+=1
             self.log(actor, now, p["id"], "decorate", "Зміна оздоблення кімнати")
             return {}
 
@@ -391,11 +479,11 @@ class Engine:
         for p in self.state["profiles"].values():
             if not p["active"]:
                 continue
-            totals = self.totals(p["id"], week)
+            totals = self.totals(p["id"])
             entry = deepcopy(p)
             if not actor.is_admin:
                 entry.pop("user_id")
-            entry.update(totals, level=1 + max(0, totals["xp"]) // 100,
+            entry.update(totals, week_points=self.totals(p["id"],week)["points"], level=1 + max(0, totals["xp"]) // 100,
                          own=p["user_id"] == actor.user_id)
             scheduled = [t for t in self.state["tasks"].values() if t["profile_id"] == p["id"]
                          and self.due(t, now) and t["schedule"] != "weekly"]
@@ -437,4 +525,5 @@ class Engine:
                 "admin": actor.is_admin, "profiles": profiles, "tasks": tasks, "runs": runs,
                 "ledger": [deepcopy(e) for e in self.state["ledger"][-250:]
                            if parental or e["profile_id"] in own],
-                "catalog": list(CATALOG.values()), "slots": SLOTS, "daily_cap": self.state["daily_cap"]}
+                "catalog": list(CATALOG.values()), "slots": SLOTS,
+                "scene_zones": ZONES, "scene_widths": WIDTHS, "hero_defaults": HEROES, "daily_cap": self.state["daily_cap"]}

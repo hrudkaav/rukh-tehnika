@@ -97,12 +97,32 @@ async def main():
             assert not hass.data[DOMAIN]['manager'].listeners
             async with session.get('http://127.0.0.1:8128/family_fitness_static/family-fitness.js') as response:
                 assert response.status==200 and 'family-fitness-panel' in await response.text()
+            # New family and free-scene commands over HA's authenticated websocket.
+            ws=await connect(access)
+            family=await call({'type':'family_fitness/action','command':'tasks_save_family',
+                'args':{'name':'Family sets','kind':'count','schedule':'daily','unit':'підходів','reward':10,
+                        'members':[{'profile_id':own['id'],'target':3,'repetitions':10},
+                                   {'profile_id':other['id'],'target':2,'repetitions':6}]},'request_id':uuid4().hex})
+            assert len(family['result']['task_ids'])==2
+            current=next(p for p in family['state']['profiles'] if p['id']==own['id'])
+            current['objects']['room']['flowers']={'x':72,'y':75}
+            scene=await call({'type':'family_fitness/action','command':'scene_save',
+                'args':{'profile_id':own['id'],'expected_revision':current['scene_revision'],
+                        'objects':current['objects'],'heroes':current['heroes'],
+                        'finish':{'wall':'sage','floor':'honey'}},'request_id':uuid4().hex})
+            assert scene['result']['scene_revision']==current['scene_revision']+1
+            await ws.close()
+            for module in ['scene-editor.js','family-workshop.js']:
+                async with session.get('http://127.0.0.1:8128/family_fitness_static/'+module) as response:
+                    assert response.status==200 and 'export const' in await response.text()
             entry=result['result']
             assert await hass.config_entries.async_reload(entry.entry_id)
             snap=hass.data[DOMAIN]['manager'].snapshot(Actor(parent.id,True))
             own=next(p for p in snap['profiles'] if p['own'])
             assert own['coins']==0 and own['xp']==20 and own['layout']['room']['decor']=='flowers'
-            print(json.dumps({'runtime':'Home Assistant 2024.12.5','config_flow':'passed','authenticated_websocket':'passed',
+            assert own['objects']['room']['flowers']=={'x':72,'y':75} and own['finish']['floor']=='honey'
+            assert len([t for t in snap['tasks'] if t.get('group_id')])==2
+            print(json.dumps({'family_assignment':'passed','free_scene_persistence':'passed','runtime':'Home Assistant 2024.12.5','config_flow':'passed','authenticated_websocket':'passed',
                 'permission_denial':'passed','subscription_cleanup':'passed','static_assets':'passed',
                 'store_reload':'passed','profiles':len(snap['profiles'])},ensure_ascii=False))
     finally:

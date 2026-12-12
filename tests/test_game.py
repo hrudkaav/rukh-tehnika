@@ -318,7 +318,7 @@ async def test_rank_ties_and_new_week(f):
     await f.do("complete",dict(task_id=t),CHILD);await f.do("complete",dict(task_id=u),OTHER)
     assert [p["rank"] for p in f.manager.snapshot(CHILD)["profiles"]]==[1,1]
     f.now+=timedelta(days=7)
-    assert all(p["points"]==0 and p["xp"]==10 for p in f.manager.snapshot(CHILD)["profiles"])
+    assert all(p["points"]==10 and p["week_points"]==0 and p["xp"]==10 for p in f.manager.snapshot(CHILD)["profiles"])
 
 
 @pytest.mark.asyncio
